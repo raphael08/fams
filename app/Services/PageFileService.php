@@ -20,6 +20,24 @@ class PageFileService
         return $path;
     }
 
+    /** Word boxes (fractions of the page) for highlighting; computed once per page, then cached as JSON. */
+    public function words(Document $doc, int $page): array
+    {
+        $path = $doc->dir() . '/pages/w' . $page . '.json';
+        if (is_file($path)) {
+            $cached = json_decode((string) file_get_contents($path), true);
+            if (is_array($cached)) {
+                return $cached;
+            }
+        }
+        File::ensureDirectoryExists(dirname($path));
+        $out = PythonRunner::run('words.py', ['--file', $doc->absolutePath(), '--page', $page,
+            '--dpi', config('archive.ocr_dpi', 200), '--lang', config('archive.ocr_languages', 'eng+swa')], 180);
+        $words = json_decode($out, true)['words'] ?? [];
+        file_put_contents($path, json_encode($words));
+        return $words;
+    }
+
     /** New PDF containing only $pages (original order). Caller deletes the temp file after sending. */
     public function pdfForPages(Document $doc, array $pages): string
     {

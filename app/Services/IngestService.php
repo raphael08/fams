@@ -18,7 +18,7 @@ class IngestService
      * @return array{status:string,message:string,document:?Document}
      *   status: imported | duplicate | unsupported | failed
      */
-    public function ingest(string $tmpPath, string $originalName, ?int $userId, ?int $zipImportId = null, bool $dispatchOcr = true): array
+    public function ingest(string $tmpPath, string $originalName, ?int $userId, ?int $zipImportId = null, bool $dispatchOcr = true, ?int $maxFileSize = null): array
     {
         $originalName = basename(str_replace('\\', '/', $originalName));
         $ext = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
@@ -32,7 +32,8 @@ class IngestService
             return $this->result('failed', 'The file is empty.');
         }
 
-        if ($size > config('archive.max_file_size')) {
+        $limit = $maxFileSize ?? (int) config('archive.max_file_size');   // 0 = no limit (used by the folder import)
+        if ($limit > 0 && $size > $limit) {
             return $this->result('failed', 'The file is larger than the allowed size.');
         }
 

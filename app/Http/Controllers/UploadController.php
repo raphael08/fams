@@ -19,17 +19,52 @@ class UploadController extends Controller
 
     public function store(Request $request, IngestService $ingest)
     {
-        $request->validate(['file' => 'required|file']);
-        $file = $request->file('file');
-        $r = $ingest->ingest($file->getRealPath(), $file->getClientOriginalName(), $request->user()->id);
+        $request->validate([
+            'files'   => 'required|array|min:1',
+            'files.*' => 'file',
+        ]);
 
-        return match ($r['status']) {
-            'imported' => redirect()->route('documents.show', $r['document'])->with('success', $r['message']),
-            'duplicate' => back()->with('warning', 'This document already exists in the archive (not deleted). Existing document: ')
-                ->with('duplicate_url', route('documents.show', $r['document']))
-                ->with('duplicate_name', $r['document']->original_filename),
-            default => back()->with('error', $r['message']),
-        };
+        $results = [];
+        $lastImported = null;
+
+        foreach ($request->file('files') as $file) {
+            $name = $file->getClientOriginalName();
+
+            if (!$file->isValid()) {
+                $results[] = ['name' => $name, 'status' => 'failed', 'message' => 'Upload failed (file too large for server limits or interrupted).', 'url' => null];
+                continue;
+            }
+
+            try {
+                $r = $ingest->ingest($file->getRealPath(), $name, $request->user()->id);
+            } catch (\Throwable $e) {
+                report($e);
+                $results[] = ['name' => $name, 'status' => 'failed', 'message' => 'Unexpected error while processing this file.', 'url' => null];
+                continue;
+            }
+
+            if ($r['status'] === 'imported') {
+                $lastImported = $r['document'];
+            }
+
+            $results[] = [
+                'name'    => $name,
+                'status'  => $r['status'],
+                'message' => $r['message'],
+                'url'     => $r['document'] ? route('documents.show', $r['document']) : null,
+            ];
+        }
+
+        // Single successful file: keep the old behaviour and open the document.
+        if (count($results) === 1 && $lastImported) {
+            return redirect()->route('documents.show', $lastImported)->with('success', $results[0]['message']);
+        }
+
+        $imported = collect($results)->where('status', 'imported')->count();
+
+        return redirect()->route('upload')
+            ->with($imported > 0 ? 'success' : 'error', "$imported of " . count($results) . ' file(s) uploaded. OCR has been queued for the new documents.')
+            ->with('upload_results', $results);
     }
 
     public function zipForm()
@@ -64,7 +99,6 @@ class UploadController extends Controller
 
     public function zipStatus(ZipImport $zip)
     {
-        \App\Services\QueueKicker::kick(); // self-heal: start any worker that is missing while jobs are waiting
         return response()->json([
             'total' => $zip->total_files, 'processed' => $zip->processed_files, 'imported' => $zip->imported_files,
             'duplicates' => $zip->duplicate_files, 'unsupported' => $zip->unsupported_files, 'failed' => $zip->failed_files,

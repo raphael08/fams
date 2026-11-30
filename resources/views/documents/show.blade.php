@@ -84,6 +84,10 @@
                         <input id="q" class="form-control" placeholder='word or "exact phrase"' value="{{ $startQuery }}">
                         <button class="btn btn-primary" id="qGo">Search</button>
                     </div>
+                    <div class="form-check small mb-1">
+                        <input class="form-check-input" type="checkbox" id="hlToggle" checked>
+                        <label class="form-check-label" for="hlToggle">Highlight the words on the page</label>
+                    </div>
                     <div id="qCount" class="small text-muted mb-1"></div>
                     <div id="qHits" class="list-group list-group-flush" style="max-height:50vh; overflow:auto"></div>
                 </div>
@@ -164,6 +168,8 @@
     let page = {{ $startPage }}, zoom = 100, ratio = 1 / 1.414;   // ratio = width/height guess (A4) until a real page loads
     const selected = new Set();
     const pgs = [];
+    let hq = @json($startQuery);             // words to highlight on the pages
+    const hlCache = new Map();               // 'page|query' -> rectangles
 
     // ---- build one placeholder per page ----
     for (let n = 1; n <= total; n++) {
@@ -190,6 +196,7 @@
             const delta = d.offsetHeight - before;
             if (delta && d.offsetTop + before <= stage.scrollTop + 1) stage.scrollTop += delta;
             pgs.forEach(x => { if (!x.dataset.sized) x.style.aspectRatio = ratio; });
+            drawHighlights(d);
         };
         im.onerror = () => { d.dataset.state = ''; d.textContent = 'This page could not be displayed.'; };
         im.src = `${base}/pages/${d.dataset.p}/image`;
@@ -275,9 +282,56 @@
         document.body.appendChild(f); f.submit(); f.remove();
     }
 
+    // ---- highlight the searched words on the page image ----
+    async function drawHighlights(d) {
+        d.querySelectorAll('.hl, .hl-note').forEach(e => e.remove());
+        if (!hq || !$('hlToggle').checked || d.dataset.state !== 'loaded') return;
+        const n = d.dataset.p, key = n + '|' + hq;
+        let data = hlCache.get(key);
+        if (!data) {
+            const note = document.createElement('span');
+            note.className = 'hl-note badge text-bg-secondary';
+            note.style.cssText = 'position:absolute; top:6px; right:6px; z-index:3';
+            note.textContent = 'Finding words…';
+            d.appendChild(note);
+            try { data = await (await fetch(`${base}/pages/${n}/highlights?q=${encodeURIComponent(hq)}`, { headers: { Accept: 'application/json' } })).json(); }
+            catch (e) { data = { rects: [] }; }
+            hlCache.set(key, data);
+            note.remove();
+        }
+        if (d.dataset.state !== 'loaded' || key !== n + '|' + hq || !$('hlToggle').checked) return;   // changed while waiting
+        d.querySelectorAll('.hl').forEach(e => e.remove());
+        (data.rects || []).forEach(r => {
+            const m = document.createElement('div');
+            m.className = 'hl';
+            m.style.cssText = `position:absolute; pointer-events:none; mix-blend-mode:multiply; border-radius:2px; ` +
+                `background:rgba(255,226,0,.55); box-shadow:0 0 0 2px rgba(255,226,0,.55); ` +
+                `left:${r.x * 100}%; top:${r.y * 100}%; width:${r.w * 100}%; height:${r.h * 100}%`;
+            d.appendChild(m);
+        });
+    }
+    const redrawAll = () => pgs.forEach(d => { if (d.dataset.state === 'loaded') drawHighlights(d); else d.querySelectorAll('.hl, .hl-note').forEach(e => e.remove()); });
+
+    // same word/"phrase" splitting as the server
+    function searchTerms(q) { return [...q.matchAll(/"([^"]+)"|(\S+)/g)].map(m => (m[1] || m[2] || '').trim()).filter(Boolean).slice(0, 10); }
+    const esc = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    function markedHtml(text, q) {
+        const terms = searchTerms(q).sort((a, b) => b.length - a.length);
+        if (!terms.length) return esc(text);
+        const re = new RegExp(terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')).join('|'), 'gi');
+        let out = '', last = 0, m;
+        while ((m = re.exec(text))) {
+            if (!m[0]) { re.lastIndex++; continue; }
+            out += esc(text.slice(last, m.index)) + '<mark>' + esc(m[0]) + '</mark>';
+            last = m.index + m[0].length;
+        }
+        return out + esc(text.slice(last));
+    }
+
     // ---- in-document search ----
     async function search() {
         const q = $('q').value.trim(); if (!q) return;
+        hq = q; hlCache.clear(); redrawAll();
         $('qCount').textContent = 'Searching…'; $('qHits').innerHTML = '';
         const r = await (await fetch(`${base}/search?q=${encodeURIComponent(q)}`, { headers: { Accept: 'application/json' } })).json();
         $('qCount').textContent = `${r.count} match${r.count === 1 ? '' : 'es'} (pages)`;
@@ -297,9 +351,11 @@
     $('ocrText').onclick = async () => {
         const r = await (await fetch(`${base}/pages/${page}/ocr`, { headers: { Accept: 'application/json' } })).json();
         $('ocrTitle').textContent = `Page ${page} — OCR text` + (r.confidence != null ? ` (${Math.round(r.confidence)}% confidence)` : '');
-        $('ocrBody').textContent = r.error ? `OCR failed: ${r.error}` : (r.text || (r.status === 'completed' ? '(no text found on this page)' : `(OCR ${r.status})`));
+        if (r.error || !r.text) $('ocrBody').textContent = r.error ? `OCR failed: ${r.error}` : (r.status === 'completed' ? '(no text found on this page)' : `(OCR ${r.status})`);
+        else $('ocrBody').innerHTML = markedHtml(r.text, hq);
         new bootstrap.Modal($('ocrModal')).show();
     };
+    $('hlToggle').onchange = redrawAll;
     $('qGo').onclick = search; $('q').onkeydown = e => { if (e.key === 'Enter') search(); };
     $('qHits').onclick = e => { const a = e.target.closest('[data-p]'); if (a) { e.preventDefault(); go(a.dataset.p); } };
     document.querySelectorAll('.pg-go').forEach(a => a.onclick = e => { e.preventDefault(); go(a.dataset.p); });

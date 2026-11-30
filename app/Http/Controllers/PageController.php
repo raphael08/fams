@@ -7,6 +7,7 @@ use App\Models\Document;
 use App\Services\AuditService;
 use App\Services\PageFileService;
 use App\Services\PageRange;
+use App\Services\SearchService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 
@@ -41,6 +42,59 @@ class PageController extends Controller
             'page' => $page, 'text' => $p->ocr_text, 'confidence' => $p->ocr_confidence,
             'status' => $p->ocr_status, 'error' => $p->ocr_error,
         ]);
+    }
+
+    /** Rectangles (fractions of the page) around the words/phrases of ?q= on one page. */
+    public function highlights(Request $request, Document $document, int $page, PageFileService $files, SearchService $search)
+    {
+        $this->valid($document, $page);
+        $terms = $search->terms((string) $request->query('q', ''));
+        if (!$terms) {
+            return response()->json(['page' => $page, 'rects' => []]);
+        }
+
+        try {
+            $words = $files->words($document, $page);
+        } catch (\Throwable $e) {
+            report($e);
+            return response()->json(['page' => $page, 'rects' => [], 'error' => 'Could not locate words on this page.']);
+        }
+
+        $clean = fn (string $s) => mb_strtolower(preg_replace('/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/u', '', $s));
+        $norm = array_map(fn ($w) => $clean((string) ($w['t'] ?? '')), $words);
+
+        $hit = [];   // word index => true
+        foreach ($terms as $term) {
+            $tokens = array_values(array_filter(array_map($clean, preg_split('/\s+/u', trim($term)) ?: [])));
+            $k = count($tokens);
+            if (!$k) {
+                continue;
+            }
+            for ($i = 0, $n = count($norm) - $k; $i <= $n; $i++) {
+                $ok = true;
+                foreach ($tokens as $j => $tok) {
+                    if ($norm[$i + $j] === '' || mb_strpos($norm[$i + $j], $tok) === false) {
+                        $ok = false;
+                        break;
+                    }
+                }
+                if ($ok) {
+                    for ($j = 0; $j < $k; $j++) {
+                        $hit[$i + $j] = true;
+                    }
+                }
+            }
+        }
+
+        $rects = [];
+        foreach (array_keys($hit) as $i) {
+            $w = $words[$i];
+            $rects[] = ['x' => $w['x'], 'y' => $w['y'], 'w' => $w['w'], 'h' => $w['h']];
+            if (count($rects) >= 400) {
+                break;
+            }
+        }
+        return response()->json(['page' => $page, 'rects' => $rects]);
     }
 
     public function download(Document $document, int $page, PageFileService $files)

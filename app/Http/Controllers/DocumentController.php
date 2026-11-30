@@ -125,6 +125,75 @@ class DocumentController extends Controller
             : response()->download($document->absolutePath(), $document->original_filename, $headers);
     }
 
+    /**
+     * Download the documents ticked in the list: one document -> the file itself,
+     * several -> a single ZIP. PDFs are already compressed, so they are stored without recompression (fast).
+     */
+    public function downloadSelected(Request $request)
+    {
+        Gate::authorize('export');
+        $request->validate(['ids' => 'required|string']);
+
+        $ids = collect(explode(',', $request->input('ids')))
+            ->map(fn ($v) => (int) trim($v))->filter()->unique()->values();
+        abort_if($ids->isEmpty(), 422, 'No documents selected.');
+
+        $maxFiles = (int) config('archive.bulk_zip_max_files', 500);
+        $maxBytes = (int) config('archive.bulk_zip_max_mb', 4096) * 1048576;
+        if ($ids->count() > $maxFiles) {
+            return back()->with('error', "Please select at most $maxFiles documents at a time ({$ids->count()} selected).");
+        }
+
+        $docs = Document::whereIn('id', $ids)->orderBy('id')->get()->filter(fn ($d) => is_file($d->absolutePath()))->values();
+        if ($docs->isEmpty()) {
+            return back()->with('error', 'The selected files were not found on the server.');
+        }
+
+        // One document: download it exactly as the single Download button does.
+        if ($docs->count() === 1) {
+            $d = $docs->first();
+            AuditService::log('DOCUMENT_DOWNLOAD', $d);
+            return response()->download($d->absolutePath(), $d->original_filename, ['Content-Type' => $d->mime_type]);
+        }
+
+        $total = $docs->sum(fn ($d) => (int) @filesize($d->absolutePath()));
+        if ($total > $maxBytes) {
+            return back()->with('error', sprintf('The selected files are %.1f GB; the limit for one ZIP is %.1f GB. Please select fewer documents.',
+                $total / 1073741824, $maxBytes / 1073741824));
+        }
+
+        set_time_limit(0);
+        ignore_user_abort(true);
+
+        $tmp = tempnam(sys_get_temp_dir(), 'fams');
+        $zipPath = $tmp . '.zip';
+        @rename($tmp, $zipPath);
+
+        $zip = new \ZipArchive();
+        if ($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            return back()->with('error', 'Could not create the ZIP file on the server.');
+        }
+
+        $used = [];
+        foreach ($docs as $d) {
+            $name = preg_replace('#[\\\\/:*?"<>|]+#', '_', $d->original_filename) ?: ('document_' . $d->id . '.pdf');
+            $key = strtolower($name);
+            if (isset($used[$key])) {                       // same filename twice: add (2), (3) ...
+                $info = pathinfo($name);
+                $n = ++$used[$key];
+                $name = $info['filename'] . " ($n)" . (isset($info['extension']) ? '.' . $info['extension'] : '');
+            } else {
+                $used[$key] = 1;
+            }
+            $zip->addFile($d->absolutePath(), $name);
+            $zip->setCompressionName($name, \ZipArchive::CM_STORE);
+            AuditService::log('DOCUMENT_DOWNLOAD', $d, null, 'Bulk ZIP download');
+        }
+        $zip->close();
+
+        return response()->download($zipPath, 'documents_' . now()->format('Ymd_His') . '.zip')->deleteFileAfterSend(true);
+    }
+
     public function print(Document $document)
     {
         Gate::authorize('export');

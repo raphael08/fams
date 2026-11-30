@@ -35,6 +35,7 @@ class SearchController extends Controller
     public function inDocument(Request $request, Document $document, SearchService $search)
     {
         $hits = $search->inDocument($document, (string) $request->query('q', ''));
+        
         return response()->json(['count' => count($hits), 'hits' => $hits]);
     }
 }

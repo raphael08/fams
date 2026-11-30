@@ -35,6 +35,7 @@ Route::middleware('auth')->group(function () {
 
     // Documents (all authenticated users may view; export gate is checked in controllers)
     Route::get('/documents', [DocumentController::class, 'index'])->name('documents.index');
+    Route::post('/documents/download-selected', [DocumentController::class, 'downloadSelected'])->name('documents.download-selected');
     Route::prefix('/documents/{document}')->group(function () {
         Route::get('/', [DocumentController::class, 'show'])->name('documents.show');
         Route::get('/status', [DocumentController::class, 'status'])->name('documents.status');
@@ -45,6 +46,7 @@ Route::middleware('auth')->group(function () {
 
         Route::get('/pages/{page}/image', [PageController::class, 'image'])->whereNumber('page')->name('pages.image');
         Route::get('/pages/{page}/ocr', [PageController::class, 'ocr'])->whereNumber('page')->name('pages.ocr');
+        Route::get('/pages/{page}/highlights', [PageController::class, 'highlights'])->whereNumber('page')->name('pages.highlights');
         Route::get('/pages/{page}/download', [PageController::class, 'download'])->whereNumber('page')->name('pages.download');
         Route::get('/pages/{page}/print', [PageController::class, 'print'])->whereNumber('page')->name('pages.print');
         Route::post('/pages/download-selected', [PageController::class, 'downloadSelected'])->name('pages.download-selected');
